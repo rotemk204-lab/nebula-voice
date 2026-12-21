@@ -90,6 +90,8 @@ def voice_finish(proc, folder: Path) -> None:
     if "error" in result:
         tell({"kind": "voice_error", "text": result["error"]})
     else:
+        if result.get("text"):
+            voice["secs"] = result.get("secs", {})  # goes into the log row of the request it starts
         tell({"kind": "voice", "text": result.get("text", "")})
 
 
@@ -129,6 +131,8 @@ def work(request: str, mode: str = "ask") -> None:
     folder = Path(tempfile.mkdtemp(prefix="see-and-plan-"))
     try:
         tell({"kind": "thinking"})
+        sp.SECS.clear()
+        sp.SECS.update(voice.pop("secs", {}))
         finder = os.environ.get("FREEFALL_FINDER", "")  # do.bat sets "haiku"
         planner = os.environ.get("FREEFALL_PLANNER", "")  # do.bat sets "haiku": sends screenshots out
         sp.loop(type("Args", (), {"request": request, "model": sp.LOCAL_MODEL, "finder": finder,

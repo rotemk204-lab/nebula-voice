@@ -12,6 +12,7 @@ CLI, locked down so it can only read that one image (text plan only).
 
 import argparse
 import base64
+import contextlib
 import json
 import os
 import re
@@ -239,6 +240,30 @@ If the task is risky (paying, email or messages to other people, account login, 
 Answer in the language of the request."""
 
 
+SECS: dict = {}  # seconds per part of the current step, for the log; "since" is when the step began
+
+
+@contextlib.contextmanager
+def part(name: str):
+    """Adds the time this takes to the current step's row. Works around a block or on a function."""
+    start = time.perf_counter()
+    try:
+        yield
+    finally:
+        SECS[name] = SECS.get(name, 0) + time.perf_counter() - start
+
+
+def take_secs() -> dict:
+    """The step's times, and start counting the next one. What is not in a named part is fixed pauses and small things."""
+    now = time.perf_counter()
+    out = {k: round(v, 2) for k, v in SECS.items() if k != "since"}
+    if "since" in SECS:
+        out["total"] = round(now - SECS["since"], 2)
+    SECS.clear()
+    SECS["since"] = now
+    return out
+
+
 def ps_path(path: Path) -> str:
     return "'" + str(path).replace("'", "''") + "'"
 
@@ -255,6 +280,7 @@ def powershell(script: str, what: str) -> str:
     return out.stdout
 
 
+@part("capture")
 def capture(path: Path) -> None:
     powershell(CAPTURE_PS.replace("@PATH@", ps_path(path)), "screen capture")
     if not path.exists():
@@ -273,6 +299,7 @@ def words(text: str) -> set:
     return out
 
 
+@part("elements")
 def elements(request: str = "") -> list:
     """[(name, type, (left, top, right, bottom), window), ...] of what Windows says can be clicked.
     window is the title of the window it is in, or "taskbar"."""
@@ -378,6 +405,7 @@ def ask_local(image: Path, request: str, model: str, elems: list) -> list:
         raise SystemExit(f"The model's answer could not be read. Try again. Answer was: {str(answer)[:300]}")
 
 
+@part("model")
 def ollama(model: str, prompt: str, image: Path, schema: dict) -> dict:
     """One question about one image to the local model; the answer as JSON in the given shape."""
     body = json.dumps({
@@ -415,6 +443,7 @@ def show_ring(x: int, y: int) -> subprocess.Popen:
                             creationflags=NO_WINDOW)
 
 
+@part("check")
 def still_there(x: int, y: int, name: str) -> bool:
     """Is the listed element (or a part of it) still at this point? A closed or moved window says no."""
     coded = base64.b64encode(name.encode()).decode()  # the name never goes into the script as text
@@ -509,7 +538,8 @@ def confirm_click(step: dict, point: tuple, elems: list, risky: bool = False, st
         ring = show_ring(x, y)
         try:
             tell({"kind": "ring", "name": elems[step["element"]][0] if listed else None, "doubt": doubt, "risky": risky})
-            answer = ask(need)
+            with part("user"):
+                answer = ask(need)
         finally:
             ring.kill()
             ring.wait()
@@ -552,6 +582,7 @@ $pw = $c.IsPassword -or ($c.ClassName -eq 'Edit' -and $c.NativeWindowHandle -ne 
 """
 
 
+@part("focus")
 def focus() -> dict | None:
     parts = powershell(FOCUS_PS, "reading the focused field").strip().split("|")
     if len(parts) != 11:
@@ -704,7 +735,8 @@ def do_input(s: dict, request: str, stop=None, mode: str = "ask") -> str:
     try:
         tell({"kind": "typing", "mode": kind, "value": value, "field": f["name"] or f["type"], "title": f["title"],
               "proc": f["proc"], "risky": risky})
-        answer = ask(need, kind) if asking else need
+        with part("user"):
+            answer = ask(need, kind) if asking else need
     finally:
         if ring:
             ring.kill()
@@ -758,6 +790,7 @@ def loop(args, folder: Path, stop: threading.Event | None = None) -> None:
     who = ("haiku" if getattr(args, "planner", "") == "haiku" else args.model) + (
         "+" + args.finder if getattr(args, "finder", "") else "")  # for the log
     tell({"kind": "start"})
+    SECS["since"] = time.perf_counter()
     image = folder / "screen.png"
     capture(image)
     if "haiku" in (getattr(args, "planner", ""), getattr(args, "finder", "")):
@@ -772,7 +805,8 @@ def loop(args, folder: Path, stop: threading.Event | None = None) -> None:
     tell({"kind": "plan", "steps": [s["text"] for s in plan]})
     mode = getattr(args, "mode", "ask")
     if mode == "ask":  # one yes for the whole plan; then the steps run alone (bypass runs without it)
-        answer = ask("", "task")
+        with part("user"):
+            answer = ask("", "task")
         if answer != "":
             log_run(args.request, who, [], [], [], "wrong" if answer == "wrong" else "cancelled")
             tell({"kind": "cancelled"})
@@ -841,11 +875,12 @@ def loop(args, folder: Path, stop: threading.Event | None = None) -> None:
 
 def log_run(request: str, model: str, elems: list, steps: list, points: list, outcome: str, flags: dict | None = None) -> None:
     """One row per step. outcome: clicked/typed/pressed (approved), cancelled, wrong (you said the choice was a
-    mistake), stopped, refused... flags (clicks): was it from Windows' list, was there doubt, was it risky."""
+    mistake), stopped, refused... flags (clicks): was it from Windows' list, was there doubt, was it risky.
+    secs: seconds per part; the first row of a request also holds the planning."""
     LOG.parent.mkdir(exist_ok=True)
     with LOG.open("a", encoding="utf-8") as f:
         f.write(json.dumps({"time": time.strftime("%Y-%m-%d %H:%M:%S"), "request": request, "model": model,
-                            "steps": steps, "points": points, "outcome": outcome, "flags": flags or {},
+                            "steps": steps, "points": points, "outcome": outcome, "flags": flags or {}, "secs": take_secs(),
                             "list": [[n, k, *r, win] for n, k, r, win in elems]}, ensure_ascii=False) + "\n")
 
 
@@ -883,6 +918,7 @@ def parse_plan(text: str) -> list | None:
     return steps if isinstance(steps, list) else None
 
 
+@part("model")
 def ask_haiku(prompt: str, image: Path) -> str:
     """Haiku looks at the screenshot (the locked-down claude CLI, Read only). The screenshot goes to Anthropic:
     only with --planner haiku or --haiku, chosen by you."""

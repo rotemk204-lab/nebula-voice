@@ -57,4 +57,12 @@ assert "SECRET-LOOKING-TEXT" not in sp.LOG.read_text(encoding="utf-8"), "typed t
 rows = [json.loads(l) for l in sp.LOG.read_text(encoding="utf-8").splitlines()]
 s = tl.summary(rows)["m"]
 assert s["approved"] == 3 and s["cancelled"] == 2 and s["wrong"] == 2, dict(s)
+assert all("total" in r["secs"] for r in rows), "every row says how long the step took"
+import time
+sp.SECS.clear()
+with sp.part("model"): time.sleep(0.05)
+with sp.part("model"): time.sleep(0.05)
+got = sp.take_secs()
+assert 0.09 <= got["model"] < 0.5 and "model" not in sp.SECS, got  # added up, then reset for the next step
+assert list(tl.slow_parts([{"secs": {"a": 1, "b": 3}}, {"secs": {"a": 2}}, {}]).items()) == [("b", (3, 1)), ("a", (1.5, 2))]
 print("OK: plan approval, bypass, typed text not logged, summary counts them")

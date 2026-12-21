@@ -90,6 +90,8 @@ step, and what happened: approved (`clicked`, `typed`, `pressed`), `cancelled`, 
 Clicks also note if the spot came from Windows' list, if there was doubt, and if it was risky. The window has a
 **טעות** button next to בטל: it cancels and writes `wrong`, the strongest sign for later training. No screenshots
 are saved and typed text never is. `python training_log.py` counts approved, cancelled and wrong per model.
+`secs` in each row is how long each part of the step took (the first row of a request also holds the planning);
+the summary shows the median per part, slowest first.
 Nothing is sent anywhere and nothing is trained yet.
 
 ## Typing and keys (version 8)

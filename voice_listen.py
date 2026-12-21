@@ -93,12 +93,15 @@ def main() -> int:
         print(json.dumps({"text": ""}, ensure_ascii=False))
         return 0
     print(json.dumps({"status": "transcribing"}), flush=True)  # the window shows "transcribing" while the model works
+    start = time.perf_counter()
     model = load_model()
+    loaded = time.perf_counter()
     segments, _ = model.transcribe(audio, language="he", beam_size=5, vad_filter=True)
     # Whisper invents sentences for noise; keep only parts the model itself rates as speech.
     kept = [s.text.strip() for s in segments if s.no_speech_prob < 0.5 and s.avg_logprob > -1.0]
     text = " ".join(t for t in kept if any("֐" <= c <= "׿" for c in t)).strip()  # the user speaks Hebrew
-    print(json.dumps({"text": text}, ensure_ascii=False))
+    secs = {"voice_load": round(loaded - start, 2), "voice_text": round(time.perf_counter() - loaded, 2)}
+    print(json.dumps({"text": text, "secs": secs}, ensure_ascii=False))
     return 0
 
 
